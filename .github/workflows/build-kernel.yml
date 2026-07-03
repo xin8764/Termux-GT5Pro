@@ -1,0 +1,88 @@
+name: Build RMX3888 Kernel 6.1.118
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-make:
+    name: Build with Make/LLVM
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex git git-lfs \
+            libelf-dev libssl-dev lld llvm clang make python3 python3-pip \
+            rsync unzip zip lz4 dwarves zstd
+
+      - name: Verify source version is 6.1.118
+        run: |
+          VERSION=$(awk -F'= *' '/^VERSION =/{print $2}' Makefile)
+          PATCHLEVEL=$(awk -F'= *' '/^PATCHLEVEL =/{print $2}' Makefile)
+          SUBLEVEL=$(awk -F'= *' '/^SUBLEVEL =/{print $2}' Makefile)
+          EXTRAVERSION=$(awk -F'= *' '/^EXTRAVERSION =/{print $2}' Makefile)
+          KVER="${VERSION}.${PATCHLEVEL}.${SUBLEVEL}${EXTRAVERSION}"
+          echo "KVER=$KVER" | tee kernel-version.txt
+          test "$KVER" = "6.1.118"
+          sed -n '1,8p' Makefile
+
+      - name: Build GKI arm64 Image using Make
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export CC=clang
+          export LD=ld.lld
+          export AR=llvm-ar
+          export NM=llvm-nm
+          export OBJCOPY=llvm-objcopy
+          export OBJDUMP=llvm-objdump
+          export STRIP=llvm-strip
+          export KCFLAGS="-Wno-error"
+          export KBUILD_BUILD_USER=github
+          export KBUILD_BUILD_HOST=actions
+          make O=out gki_defconfig 2>&1 | tee defconfig.log
+          make O=out -j$(nproc) Image Image.gz Image.lz4 modules 2>&1 | tee build.log
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp kernel-version.txt artifacts/ || true
+          cp defconfig.log artifacts/ || true
+          cp build.log artifacts/ || true
+          cp out/arch/arm64/boot/Image artifacts/ 2>/dev/null || true
+          cp out/arch/arm64/boot/Image.gz artifacts/ 2>/dev/null || true
+          cp out/arch/arm64/boot/Image.lz4 artifacts/ 2>/dev/null || true
+          cp out/System.map artifacts/ 2>/dev/null || true
+          cp out/.config artifacts/config 2>/dev/null || true
+          cp out/vmlinux artifacts/ 2>/dev/null || true
+          if [ -d out ]; then
+            find out -name '*.ko' -type f -print0 | xargs -0 -r -I{} cp {} artifacts/ || true
+          fi
+          tar -C artifacts -czf RMX3888-kernel-6.1.118-artifacts.tar.gz .
+          ls -lh artifacts RMX3888-kernel-6.1.118-artifacts.tar.gz
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RMX3888-kernel-6.1.118-make
+          path: |
+            RMX3888-kernel-6.1.118-artifacts.tar.gz
+            artifacts/**
+          if-no-files-found: warn
